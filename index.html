@@ -227,8 +227,8 @@
   .campo label { font-size: 12px; color: var(--suave); }
   /* Solo iPhone/iPad: la fecha se salía del cuadro y "Gasto variable" se cortaba. */
   @supports (-webkit-touch-callout: none) {
-    .campo input[type=date] { -webkit-appearance: none; appearance: none; display: block; text-align: left; }
-    .campo input[type=date]::-webkit-date-and-time-value { text-align: left; }
+    .campo input[type=date], .campo input[type=time] { -webkit-appearance: none; appearance: none; display: block; text-align: left; box-sizing: border-box; max-width: 100%; }
+    .campo input[type=date]::-webkit-date-and-time-value, .campo input[type=time]::-webkit-date-and-time-value { text-align: left; }
     .rForm .campo select { padding: 0 4px 0 10px; font-size: 15px; }
   }
   .campo input, .campo select { height: 46px; border: 1px solid var(--borde); border-radius: 10px; background: var(--zona2); padding: 0 10px; min-width: 0; width: 100%; color-scheme: dark; }
@@ -772,7 +772,7 @@
 
 <div id="modalProg" class="modal oculto">
   <div role="alertdialog" aria-labelledby="progTit" aria-describedby="progTxt">
-    <b id="progTit">Ya hay algo parecido en tu hoja</b>
+    <b id="progTit">¿Es este mismo pago?</b>
     <span id="progTxt" class="suave" style="font-size:14px;line-height:1.5"></span>
     <div id="progHojaFila" class="caja filasDet" style="padding:10px 12px"></div>
     <div id="progNuevoFila" class="caja filasDet" style="padding:10px 12px"></div>
@@ -783,6 +783,18 @@
       <button id="progOtro" type="button" class="btnSec" style="font-size:14px">No es ese, crear uno nuevo</button>
       <button id="progCancelar" type="button" class="btnSec">Cancelar</button>
     </div>
+  </div>
+</div>
+
+<!-- Mismo nombre y mismo valor que algo proyectado en la hoja en los próximos 15 días: se pregunta antes de guardar -->
+<div id="modalMismo" class="modal oculto">
+  <div role="alertdialog" aria-labelledby="mismoTit" aria-describedby="mismoTxt">
+    <b id="mismoTit">¿Es este mismo pago?</b>
+    <span id="mismoTxt" class="suave" style="font-size:14px;line-height:1.5"></span>
+    <div id="mismoHojaFila" class="caja filasDet" style="padding:10px 12px"></div>
+    <button id="mismoSi" type="button" class="btnPrim" style="height:48px;font-weight:800">Sí, es ese pago</button>
+    <button id="mismoNo" type="button" class="btnSec" style="height:48px">No, es otro pago</button>
+    <button id="mismoCancelar" type="button" class="btnSec">Cancelar</button>
   </div>
 </div>
 
@@ -2162,6 +2174,17 @@ async function registrarTarjeta(t) {
   const futura = t.fecha > hoyTxt(), compra = t.productos && t.productos.length >= 2;
   if (futura && !compra) return editarTarjeta(t); // programar uno suelto usa la pantalla de siempre (pregunta si ya existe)
   if (faltaSaldoTarjeta(t)) { pintarChat(); return; } // sin plata en ese medio: no se registra (el aviso ya está en la tarjeta)
+  // ¿Es este mismo pago? (mismo nombre y valor en la hoja, de esa fecha a 15 días). Sí → se confirma esa fila.
+  if (!t.revisarId && t.tipo !== 'Traslado' && !compra && !t.coincideId && !t.noEsMismo) {
+    const f = mismoPago(t);
+    if (f) {
+      const resp = await preguntarMismo(f, t);
+      if (resp === 'cancelar') return;
+      if (resp === 'si') t.coincideId = f.id; else t.noEsMismo = true;
+      guardarChat(); pintarChat();
+      if (t.est !== 'pendiente' || ch.esperando || estado.chat !== ch) return;
+    }
+  }
   // ¿Es la última por registrar? Entonces el chat se cierra YA y se guarda por detrás; si falla, vuelve como "Reporte sin terminar".
   const ultima = !chatSinResponder(ch) && !ch.mensajes.some(m => (m.tarjetas || []).some(x => x !== t && (x.est === 'pendiente' || x.est === 'guardando')));
   t.est = 'guardando'; t.error = '';
@@ -2484,6 +2507,16 @@ async function registrar() {
   if (monto > 0 && (!mov.nota || /…/.test(mov.nota) || /^ingreso:?$/i.test(mov.nota))) errores.push('Completa la nota: de dónde viene la plata.');
   if (!errores.length) { const f = faltaSaldoForm(mov, rev.editar && !reprog ? rev.editar : null); if (f) errores.push(f); }
   if (errores.length) { $('regError').textContent = errores.join(' '); return; }
+  // ¿Es este mismo pago? (mismo nombre y valor en la hoja, de hoy a 15 días): se pregunta una vez.
+  if (!mov.confirmarId && !rev.editar && !rev.noEsMismo) {
+    const f = mismoPago(mov);
+    if (f && !(rev.c && !rev.usarC && rev.c.id === f.id)) { // si ya tocó "No es ese" con esa misma fila, no se repite
+      const resp = await preguntarMismo(f, mov);
+      if (resp === 'cancelar') return;
+      if (resp === 'si') { rev.c = f; rev.usarC = true; mov.confirmarId = f.id; actualizarRevision(); }
+      else rev.noEsMismo = true;
+    }
+  }
   if (!estado.chatTarjeta) return registrarSinEsperar(rev, mov, monto, rev.editar && !reprog);
   $('rRegistrar').disabled = true;
   try {
@@ -2517,10 +2550,21 @@ async function registrarTraslado() {
   if (errores.length) { $('regError').textContent = errores.join(' '); return; }
   const concepto = $('rConcepto').value.trim() || (sub === 'Nequi a Efectivo' ? 'Retiro' : 'Depósito');
   const que = 'Traslado ' + sub + ' ' + pesos(valor);
+  const pedidoT = { monto: valor, fecha, sub, concepto, nota: notaParaHoja($('rNota').value), idPedido: rev.idPedido };
+  if (!estado.chatTarjeta) {
+    // Sin esperar: vuelve al Inicio y guarda las 2 filas por detrás.
+    const borrador = borradorDeRevision(rev);
+    estado.rev = null; borrarBorrador();
+    $('frase').value = '';
+    if (fecha < estado.periodo.desde || fecha > estado.periodo.hasta) estado.periodo = periodoRapido('mes');
+    estado.prog = false;
+    return guardarPorDetras({ que: 'Guardando ' + que, borrador, llamar: () => api('traslado', pedidoT),
+      listo: r => toast('Guardado ' + (r.ids ? r.ids.join(' y ') : r.id) + ': ' + que) });
+  }
   $('rRegistrar').disabled = true;
   try {
     if (!await esperarDeshacer('Guardando ' + que)) { toast('Deshecho: no se guardó nada.'); return; }
-    const r = await api('traslado', { monto: valor, fecha, sub, concepto, nota: notaParaHoja($('rNota').value), idPedido: rev.idPedido });
+    const r = await api('traslado', pedidoT);
     if (estado.chatTarjeta && await trasGuardarDesdeChat(r.id, que)) return;
     estado.rev = null; borrarBorrador();
     $('frase').value = '';
@@ -2566,6 +2610,70 @@ async function registrarSinEsperar(rev, mov, monto, editar) {
     toast('No se guardó ' + que + ': ' + e.message + ' Quedó en "Reporte sin terminar".', true);
   }
 }
+/**
+ * Guardar por detrás (Juan, 28-nov-2026: "que la app no se quede congelada"): vuelve al Inicio de una vez, los 5 s de
+ * Deshacer corren allí y la hoja se escribe después. Si la app se cierra o falla, queda como "Reporte sin terminar"
+ * (el mismo idPedido evita duplicar al reintentar).
+ * o = { que, borrador, llamar: () => api(...), listo: r => {...} }
+ */
+async function guardarPorDetras(o) {
+  guardarLocal(LLAVE_PENDIENTE, o.borrador);
+  const irse = volverAlInicioYCargar.irAlInicio();
+  if (!await esperarDeshacer(o.que)) {
+    await irse;
+    guardarLocal(LLAVE_PENDIENTE, null);
+    guardarLocal(LLAVE_BORRADOR, o.borrador); continuarBorrador();
+    toast('Deshecho: no se guardó nada.');
+    return;
+  }
+  try {
+    const r = await o.llamar();
+    guardarLocal(LLAVE_PENDIENTE, null);
+    await irse;
+    o.listo(r);
+    try { await cargar(); } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    guardarLocal(LLAVE_PENDIENTE, null);
+    await irse;
+    if (!leerLocal(LLAVE_BORRADOR)) guardarLocal(LLAVE_BORRADOR, o.borrador);
+    pintarSinCompletar();
+    toast('No se guardó: ' + e.message + ' Quedó en "Reporte sin terminar".', true);
+  }
+}
+/** Lo escrito en Revisar, como "Reporte sin terminar". */
+function borradorDeRevision(rev) {
+  return { clase: 'uno', f: datosRevision(), p: rev.p, c: rev.c, usarC: rev.usarC, editar: rev.editar, texto: rev.texto, quiere: rev.quiere, idPedido: rev.idPedido, creado: Date.now() };
+}
+/* ---------- ¿Es este mismo pago? (Juan, 28-nov-2026) ----------
+ * Lo que se reporta o programa se llama igual (sin tildes ni mayúsculas) y vale lo mismo que algo proyectado en la hoja
+ * (Pendiente, Deseable, Estimado o Programado) con fecha de ese mismo día a 15 días después: se pregunta antes de guardar.
+ * Sí → se usa esa fila (no se duplica). No → se guarda como otro pago y la de la hoja sigue igual. */
+const DIAS_MISMO = 15;
+function mismoPago(mov, excluir) {
+  const lista = (estado.datos && estado.datos.proyectados) || [];
+  const nombre = sinTildes(mov.concepto).trim(), valor = Math.abs(Number(mov.monto) || 0);
+  if (!nombre || !valor || !mov.fecha) return null;
+  const hasta = mover(mov.fecha, DIAS_MISMO);
+  return lista.filter(f => f.id !== excluir && f.fecha >= mov.fecha && f.fecha <= hasta &&
+    sinTildes(f.concepto).trim() === nombre && Math.abs(Number(f.monto) || 0) === valor)
+    .sort((a, b) => a.fecha.localeCompare(b.fecha))[0] || null;
+}
+/** Abre la pregunta y espera: 'si' · 'no' · 'cancelar'. */
+function preguntarMismo(f, mov) {
+  const fila = (a, b) => el('div', { class: 'f' }, el('span', { text: a }), el('span', { text: b }));
+  $('mismoTxt').textContent = 'En tu hoja hay uno que se llama igual y vale lo mismo. Si es ese, se confirma esa fila con la fecha de ahora (' +
+    fechaCorta(mov.fecha) + ') y no se duplica. Si es otro, se guarda aparte y el de la hoja sigue igual.';
+  $('mismoHojaFila').replaceChildren(el('b', { style: 'font-size:13px;color:var(--suave)', text: 'En tu hoja · ' + f.id + ' (' + f.estado + ')' }),
+    fila('Concepto', f.concepto), fila('Fecha', fechaLarga(f.fecha)), fila('Valor', pesos(f.monto)));
+  $('modalMismo').classList.remove('oculto');
+  $('mismoSi').focus();
+  return new Promise(ok => {
+    const fin = r => { $('modalMismo').classList.add('oculto'); ['mismoSi', 'mismoNo', 'mismoCancelar'].forEach(id => { $(id).onclick = null; }); ok(r); };
+    $('mismoSi').onclick = () => fin('si');
+    $('mismoNo').onclick = () => fin('no');
+    $('mismoCancelar').onclick = () => fin('cancelar');
+  });
+}
 /* ---------------------------- Programar (fecha futura) ---------------------------- */
 function movDeRevision() {
   return {
@@ -2589,14 +2697,40 @@ async function programar(decision) {
   if (errores.length) { $('regError').textContent = errores.join(' '); return; }
   const reprog = esProgramado(rev.editar) ? rev.editar.id : '';
   const usar = !reprog && decision !== 'otro' && rev.c && rev.usarC ? rev.c : null;
+  // ¿Es este mismo pago? Mismo nombre y valor en la hoja, de esa fecha a 15 días: la misma ventana de siempre pregunta.
+  if (!usar && !reprog && !decision) {
+    const f = mismoPago(mov, rev.editar ? rev.editar.id : '');
+    if (f && !(rev.c && !rev.usarC && rev.c.id === f.id)) { rev.c = f; rev.usarC = true; actualizarRevision(); abrirPreguntaProg(f, mov); return; }
+  }
   // Regla de Juan: si se parece a una fila de la hoja, siempre preguntar (con su ID) antes de guardar.
   if (usar && !decision) { abrirPreguntaProg(usar, mov); return; }
+  const pedidoProg = { mov, reprogramarId: reprog, usarId: usar ? usar.id : '', decision: usar ? decision : '', idPedido: rev.idPedido + (decision ? ':' + decision : '') };
+  if (!estado.chatTarjeta) {
+    // Sin esperar: vuelve al Inicio (lista de Programados) y programa por detrás.
+    $('modalProg').classList.add('oculto');
+    const borrador = borradorDeRevision(rev);
+    estado.rev = null; borrarBorrador();
+    if (!rev.editar) $('frase').value = '';
+    estado.prog = true;
+    return guardarPorDetras({
+      que: (reprog ? 'Reprogramando ' : 'Programando ') + mov.concepto + ' ' + pesos(mov.monto) + ' para el ' + fechaCorta(mov.fecha),
+      borrador, llamar: () => api('programar', pedidoProg),
+      listo: r => {
+        const quedo = decision === 'hoja' ? usar.concepto + ' ' + pesos(usar.monto) : mov.concepto + ' ' + pesos(mov.monto);
+        const cal = r.calendario || {};
+        toast((reprog ? 'Reprogramado ' : 'Programado ') + r.id + ': ' + quedo + ' para el ' + fechaCorta(r.fecha) +
+          (r.hora ? ' a las ' + hora12(r.hora.slice(0, 2), r.hora.slice(3)) : '') +
+          (cal.ok === false ? '. ' + cal.msg : cal.msg ? ' · recordatorio en Google Calendar' : ''), cal.ok === false);
+        estado.prog = true; estado.abiertos.add(r.id);
+      },
+    });
+  }
   $('rRegistrar').disabled = true;
   ['progHoja', 'progNuevo', 'progOtro'].forEach(id => { $(id).disabled = true; });
   try {
     $('modalProg').classList.add('oculto');
     if (!await esperarDeshacer((reprog ? 'Reprogramando ' : 'Programando ') + mov.concepto + ' ' + pesos(mov.monto) + ' para el ' + fechaCorta(mov.fecha))) { toast('Deshecho: no se programó nada.'); return; }
-    const r = await api('programar', { mov, reprogramarId: reprog, usarId: usar ? usar.id : '', decision: usar ? decision : '', idPedido: rev.idPedido + (decision ? ':' + decision : '') });
+    const r = await api('programar', pedidoProg);
     $('modalProg').classList.add('oculto');
     if (await trasGuardarDesdeChat(r.id, mov.concepto + ' ' + pesos(mov.monto) + ' para el ' + fechaCorta(r.fecha), true, r.calendario)) return;
     estado.rev = null; borrarBorrador();
@@ -2937,11 +3071,29 @@ async function registrarLista() {
     concepto: it.concepto, monto: -Math.round(it.cant * it.unit), tipo: grupo ? l.compraTipo : it.tipo, sub: grupo ? l.compraSub : it.sub,
     nota: (it.cant > 1 ? it.cant + ' × ' + miles(it.unit) : '') + (it.nota ? (it.cant > 1 ? ' · ' : '') + it.nota : ''), tienda: it.tienda || l.tienda,
   }));
+  const pedidoL = { items, medio: l.medio || '', fecha: l.fecha, grupo: grupo ? nombreLista(l) + ' · ' + dd + '-' + MESES[mm - 1].slice(0, 3) : '',
+    reemplazar: l.reemplazar, programar, idPedido: l.idPedido };
+  if (!estado.chatTarjeta) {
+    // Sin esperar: vuelve al Inicio y guarda la compra por detrás.
+    const borrador = { clase: 'lista', l: JSON.parse(JSON.stringify(l)), creado: Date.now() };
+    estado.lista = null; borrarBorrador();
+    if (!l.reemplazar.length) $('frase').value = '';
+    if (programar) estado.prog = true;
+    else if (l.fecha < estado.periodo.desde || l.fecha > estado.periodo.hasta) estado.periodo = periodoRapido('mes');
+    return guardarPorDetras({
+      que: (programar ? 'Programando ' : 'Guardando ') + l.items.length + ' productos · ' + pesos(totalLista(l)),
+      borrador, llamar: () => api('registrarLista', pedidoL),
+      listo: r => {
+        const que = { programado: l.eraProg ? 'Compra reprogramada: ' : 'Programados ', confirmado: 'Compra confirmada: ' }[r.accion] || (l.reemplazar.length ? 'Compra actualizada: ' : 'Guardados ');
+        toast(que + r.ids.length + ' productos · ' + pesos(totalLista(l)) + (programar ? ' para el ' + fechaCorta(l.fecha) : '') +
+          (r.calendario && r.calendario.msg ? '. ' + r.calendario.msg : ''), r.calendario && r.calendario.ok === false);
+      },
+    });
+  }
   $('lRegistrar').disabled = true;
   try {
     if (!await esperarDeshacer((programar ? 'Programando ' : 'Guardando ') + l.items.length + ' productos · ' + pesos(totalLista(l)))) { toast('Deshecho: no se guardó nada.'); return; }
-    const r = await api('registrarLista', { items, medio: l.medio || '', fecha: l.fecha, grupo: grupo ? nombreLista(l) + ' · ' + dd + '-' + MESES[mm - 1].slice(0, 3) : '',
-      reemplazar: l.reemplazar, programar, idPedido: l.idPedido });
+    const r = await api('registrarLista', pedidoL);
     if (await trasGuardarDesdeChat(r.ids[0], r.ids.length + ' productos' + (programar ? ' para el ' + fechaCorta(l.fecha) : ''), programar, r.calendario)) return;
     estado.lista = null; borrarBorrador();
     if (!l.reemplazar.length) $('frase').value = '';
