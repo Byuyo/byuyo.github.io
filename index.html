@@ -1445,6 +1445,14 @@ function pintarReportes() {
     return;
   }
   const caja = el('div', { style: 'display:flex;flex-direction:column;gap:10px' });
+  if (estado.prog && !filtrando) {
+    // Presupuesto aparte: el total de hoy menos todos los programados, en orden.
+    const c = cadenaProgramados();
+    if (c.n) caja.append(el('div', { class: 'caja', style: 'padding:10px 12px;display:flex;flex-direction:column;gap:4px;font-size:14px' },
+      el('div', { style: 'display:flex;justify-content:space-between' }, el('span', { class: 'suave', text: 'Tienes hoy' }), el('b', { text: pesos(c.base) })),
+      el('div', { style: 'display:flex;justify-content:space-between' }, el('span', { class: 'suave', text: 'Con ' + c.n + (c.n === 1 ? ' programado' : ' programados') + ' te quedarían' }),
+        el('b', { style: 'color:' + (c.fin < 0 ? 'var(--gasto)' : 'var(--ingreso)'), text: pesos(c.fin) }))));
+  }
   let mes = '';
   vis.forEach(r => {
     const m = r.fecha.slice(0, 7);
@@ -1476,6 +1484,7 @@ function tarjeta(r, prog) {
         : [['Fecha del pago', fechaLarga(r.fecha)], ['Registrado', fechaLarga(leerCreado(r.creado).fecha) || '—'], ['Categoría', tipoTxt(r)], ['Método', r.medio || 'Sin registrar']];
     if (r.esCompra) filas.push(['Productos', String(r.items.length)]);
     if (r.cuota) filas.push(['Cuotas', r.cuota.replace(/\s*·\s*/, ' · ')]);
+    filas.push(...filasSaldo(r, prog));
     filas.push(['Estado', r.estado]);
     if (prog && !r.esCompra) filas.push(['Nota', np.texto || 'Sin nota']);
     const det = el('div', { class: 'det' }, filas.map(([a, b]) => el('div', { class: 'f' }, el('span', { text: a }), el('span', { text: b }))));
@@ -1486,6 +1495,47 @@ function tarjeta(r, prog) {
     t.append(det);
   }
   return t;
+}
+/**
+ * Saldo TOTAL antes y después del reporte: lo calcula el puente sumando todo lo confirmado desde el primer reporte,
+ * fila por fila en el orden de la hoja. Programado: el total de hoy y lo que quedaría con solo este pago (Juan, 28-nov-2026).
+ */
+/** Total de hoy, el mismo número grande del Inicio (Nequi + Efectivo, con lo del correo sin completar). */
+function totalHoyApp() {
+  const d = estado.datos, s = d && d.resumen; if (!s) return null;
+  const b = s.total != null ? s.total : s.saldoReal;
+  return typeof b === 'number' ? b + correoSinCompletar(d, 'Nequi') + correoSinCompletar(d, 'Efectivo') : null;
+}
+/**
+ * Cadena de los programados (Juan, 28-nov-2026): arranca en el total de hoy y va restando cada programado en orden de
+ * fecha (y hora). El saldo anterior de cada uno es el saldo después del anterior; el último dice cuánto quedaría con
+ * todos. Si uno se confirma, sale de la cadena y su valor ya está en el total de hoy: el siguiente pasa a ser el primero.
+ */
+function cadenaProgramados() {
+  const base = totalHoyApp(), out = { mapa: {}, base, fin: base, n: 0 };
+  if (base == null) return out;
+  let s = base;
+  ((estado.datos && estado.datos.programados) || [])
+    .map((r, k) => ({ r, k, h: leerNota(r.nota).horaPara || '' }))
+    .sort((a, b) => a.r.fecha.localeCompare(b.r.fecha) || a.h.localeCompare(b.h) || a.k - b.k)
+    .forEach(({ r }, i) => { const antes = s; s += Number(r.monto) || 0; out.mapa[r.id] = { antes, despues: s, i }; });
+  out.fin = s; out.n = Object.keys(out.mapa).length;
+  return out;
+}
+function filasSaldo(r, prog) {
+  if (prog) {
+    const c = cadenaProgramados();
+    const en = (r.esCompra ? r.items : [r]).map(x => c.mapa[x.id]).filter(Boolean).sort((a, b) => a.i - b.i);
+    if (!en.length) return [];
+    return [['Saldo anterior', pesos(en[0].antes)], ['Saldo después de este pago', pesos(en[en.length - 1].despues)]];
+  }
+  if (r.esTraslado) return []; // pasar de Nequi a efectivo no cambia el total
+  const con = (r.esCompra ? r.items : [r]).filter(x => x.saldoAntes != null);
+  if (!con.length) return [];
+  // Una compra: antes del primer producto y después del último (en la hoja cada producto resta en su fila).
+  const ant = r.monto < 0 ? Math.max(...con.map(x => x.saldoAntes)) : Math.min(...con.map(x => x.saldoAntes));
+  const des = r.monto < 0 ? Math.min(...con.map(x => x.saldoDespues)) : Math.max(...con.map(x => x.saldoDespues));
+  return [['Saldo anterior', pesos(ant)], ['Saldo después', pesos(des)]];
 }
 function tipoTxt(r) { return (nombreTipo(r.tipo) || 'Sin categoría') + (r.sub ? ' › ' + r.sub : ''); }
 
@@ -3155,6 +3205,7 @@ function abrirDetalles(r) {
   const q = /^(\d+)\s*de\s*(\d+)(.*finalizad)?/i.exec(r.cuota || '');
   if (q) filas.push(['Cantidad de cuotas', q[2]], ['Cuotas pagadas', q[1] + ' de ' + q[2]], ['Estado de la deuda', q[3] || q[1] === q[2] ? 'Finalizado' : 'Faltan ' + (q[2] - q[1])]);
   else if (r.cuota) filas.push(['Cuota', r.cuota]);
+  filas.push(...filasSaldo(r, prog));
   filas.push(['Estado', r.estado]);
   if (r.innecesario === 'Sí') filas.push(['Innecesario', 'Sí']);
   filas.push(['Registrado por', registradoPor(r.origen)]);
