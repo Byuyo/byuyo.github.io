@@ -3957,7 +3957,7 @@ $('rSubLapiz').addEventListener('click', () => pintarSubs($('rSub').classList.co
 ['rSub', 'rConcepto'].forEach(id => $(id).addEventListener('input', actualizarRevision));
 $('rValor').addEventListener('input', () => {
   const n = parseInt($('rValor').value.replace(/\D/g, ''), 10);
-  $('rValor').value = n ? n.toLocaleString('es-CO') : '';
+  $('rValor').value = isNaN(n) ? '' : n.toLocaleString('es-CO'); // el 0 se deja escribir (ej. cuota descontada del salario, como constancia)
   actualizarRevision(); recalcular(); refrescarSaldoRev();
 });
 $('rFecha').addEventListener('change', () => {
