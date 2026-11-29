@@ -2695,24 +2695,29 @@ function borradorDeRevision(rev) {
   return { clase: 'uno', f: datosRevision(), p: rev.p, c: rev.c, usarC: rev.usarC, editar: rev.editar, texto: rev.texto, quiere: rev.quiere, idPedido: rev.idPedido, creado: Date.now() };
 }
 /* ---------- ¿Es este mismo pago? (Juan, 28-nov-2026) ----------
- * Lo que se reporta o programa se llama igual (sin tildes ni mayúsculas) y vale lo mismo que algo proyectado en la hoja
- * (Pendiente, Deseable, Estimado o Programado) con fecha de ese mismo día a 15 días después: se pregunta antes de guardar.
- * Sí → se usa esa fila (no se duplica). No → se guarda como otro pago y la de la hoja sigue igual. */
-const DIAS_MISMO = 15;
+ * Lo que se reporta o programa se llama igual (sin tildes ni mayúsculas) y vale parecido (hasta 20 % de diferencia) que
+ * algo proyectado en la hoja (Pendiente, Deseable, Estimado o Programado) con fecha de 15 días antes a 15 días después:
+ * se pregunta antes de guardar (Juan, 29-nov-2026: Spotify 5.200 el 1-dic vs 5.500 el 30-nov).
+ * Sí → se usa esa fila con el valor y la fecha de ahora (no se duplica). No → se guarda aparte y la de la hoja sigue igual. */
+const DIAS_MISMO = 15, PARECIDO_MISMO = 0.2;
 function mismoPago(mov, excluir) {
   const lista = (estado.datos && estado.datos.proyectados) || [];
   const nombre = sinTildes(mov.concepto).trim(), valor = Math.abs(Number(mov.monto) || 0);
   if (!nombre || !valor || !mov.fecha) return null;
-  const hasta = mover(mov.fecha, DIAS_MISMO);
-  return lista.filter(f => f.id !== excluir && f.fecha >= mov.fecha && f.fecha <= hasta &&
-    sinTildes(f.concepto).trim() === nombre && Math.abs(Number(f.monto) || 0) === valor)
-    .sort((a, b) => a.fecha.localeCompare(b.fecha))[0] || null;
+  const desde = mover(mov.fecha, -DIAS_MISMO), hasta = mover(mov.fecha, DIAS_MISMO);
+  const dias = f => Math.abs(Date.parse(f.fecha) - Date.parse(mov.fecha)) / 864e5;
+  const dif = f => Math.abs(Math.abs(Number(f.monto) || 0) - valor);
+  return lista.filter(f => f.id !== excluir && f.fecha >= desde && f.fecha <= hasta && sinTildes(f.concepto).trim() === nombre &&
+      Math.abs(Number(f.monto) || 0) > 0 && dif(f) <= PARECIDO_MISMO * Math.max(valor, Math.abs(Number(f.monto))))
+    .sort((a, b) => dias(a) - dias(b) || dif(a) - dif(b))[0] || null; // el más cercano en fecha, luego en valor
 }
 /** Abre la pregunta y espera: 'si' · 'no' · 'cancelar'. */
 function preguntarMismo(f, mov) {
   const fila = (a, b) => el('div', { class: 'f' }, el('span', { text: a }), el('span', { text: b }));
-  $('mismoTxt').textContent = 'En tu hoja hay uno que se llama igual y vale lo mismo. Si es ese, se confirma esa fila con la fecha de ahora (' +
-    fechaCorta(mov.fecha) + ') y no se duplica. Si es otro, se guarda aparte y el de la hoja sigue igual.';
+  const igual = Math.abs(Number(f.monto) || 0) === Math.abs(Number(mov.monto) || 0);
+  $('mismoTxt').textContent = 'En tu hoja hay uno que se llama igual y ' + (igual ? 'vale lo mismo' : 'vale parecido') +
+    '. Si es ese, esa fila queda con ' + (igual ? '' : 'el valor (' + pesos(mov.monto) + ') y ') + 'la fecha de ahora (' + fechaCorta(mov.fecha) +
+    ') y no se duplica. Si es otro, se guarda aparte y el de la hoja sigue igual.';
   $('mismoHojaFila').replaceChildren(el('b', { style: 'font-size:13px;color:var(--suave)', text: 'En tu hoja · ' + f.id + ' (' + f.estado + ')' }),
     fila('Concepto', f.concepto), fila('Fecha', fechaLarga(f.fecha)), fila('Valor', pesos(f.monto)));
   $('modalMismo').classList.remove('oculto');
