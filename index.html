@@ -1162,6 +1162,9 @@ async function tocarCara() {
   if (estado.verificando) return;
   if (caraNoSirve()) { ponerError('Este navegador no tiene Face ID. Sigue con tu PIN.', true); return; }
   if (estado.creando) { ponerError('Primero crea tu PIN; después activas Face ID.', true); return; }
+  // Si Face ID ya falló una vez (ej. la passkey de este celular ya no está: se borró o se abrió Byuyo desde otro
+  // navegador), el segundo toque lo vuelve a activar desde cero (Juan, 30-nov-2026: quedaba trabado).
+  if (estado.caraFallo) { estado.caraFallo = false; guardarLocal(LLAVE_CARA, null); pintarCara(); }
   const c = leerLocal(LLAVE_CARA);
   if (!c || !c.pin) { // activar
     try {
@@ -1177,7 +1180,9 @@ async function tocarCara() {
     estado.porCara = true; estado.teclas = pin; pintarPuntos();
     pinCompleto();
   } catch (e) {
-    ponerError(e.message === SIN_PRF ? SIN_PRF : 'No se pudo con Face ID. Escribe tu PIN.', true);
+    if (e.message === SIN_PRF) { ponerError(SIN_PRF, true); return; }
+    estado.caraFallo = true;
+    ponerError('No se pudo con Face ID. Toca la cara otra vez para activarlo de nuevo, o escribe tu PIN.', true);
   }
 }
 
