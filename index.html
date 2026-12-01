@@ -589,6 +589,8 @@
   <header><button type="button" class="volver" data-volver aria-label="Volver (queda guardado como borrador)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
     <h1 id="lTitulo">Revisar lista</h1></header>
   <section class="caja rForm"><div class="campo"><label for="lFecha" id="lFechaTxt">Fecha</label><input id="lFecha" type="date"></div>
+    <div id="lHoraCaja" class="campo oculto"><label for="lHora">Hora del recordatorio (opcional · para programar hoy más tarde)</label><input id="lHora" type="time"></div>
+    <label id="lJuntarCaja" class="oculto" style="display:flex;gap:8px;align-items:center;font-size:14px"><input id="lJuntar" type="checkbox" style="width:20px;height:20px"> Juntar como una sola compra</label>
     <span id="lMedioRot" class="suave" style="font-size:12px;margin-bottom:-4px">Método</span>
     <div id="lMedio" class="segmento" role="group" aria-label="Método de la lista">
       <button type="button" data-m="Nequi" aria-pressed="false">Nequi</button>
@@ -1376,7 +1378,7 @@ function agrupar(lista) {
   lista.forEach(r => {
     const g = r.grupo && porGrupo[r.grupo];
     const traslado = g && g.length === 2 && g.every(x => x.tipo === 'Traslado');
-    if (!g || (g.length < 6 && !traslado)) { out.push(r); return; }
+    if (!g || (g.length < 2 && !traslado)) { out.push(r); return; } // compra con nombre desde 2 productos (Juan, 30-nov-2026)
     if (hechos.has(r.grupo)) return;
     hechos.add(r.grupo);
     out.push(traslado ? trasladoDe(g) : compraDe(g));
@@ -2224,9 +2226,10 @@ async function registrarTarjeta(t) {
   const futura = t.fecha > hoyTxt(), compra = t.productos && t.productos.length >= 2;
   if (futura && !compra) return editarTarjeta(t); // programar uno suelto usa la pantalla de siempre (pregunta si ya existe)
   if (faltaSaldoTarjeta(t)) { pintarChat(); return; } // sin plata en ese medio: no se registra (el aviso ya está en la tarjeta)
-  // ¿Es este mismo pago? (mismo nombre y valor en la hoja, de esa fecha a 15 días). Sí → se confirma esa fila.
-  if (!t.revisarId && t.tipo !== 'Traslado' && !compra && !t.coincideId && !t.noEsMismo) {
-    const f = mismoPago(t);
+  // ¿Es este mismo pago? (mismo nombre y valor parecido en la hoja, ±15 días). Sí → se confirma esa fila.
+  // Pago del correo: basta el mismo nombre (el banco pudo cobrar distinto); Sí → se confirma el programado y se quita la del correo.
+  if (t.tipo !== 'Traslado' && !compra && !t.coincideId && !t.noEsMismo) {
+    const f = mismoPago(t, t.revisarId || '', !!t.revisarId);
     if (f) {
       const resp = await preguntarMismo(f, t);
       if (resp === 'cancelar') return;
@@ -2263,7 +2266,7 @@ async function registrarTarjeta(t) {
       const mov = { concepto: t.concepto, monto: t.monto, fecha: t.fecha, tipo: t.tipo === 'Traslado' ? '' : t.tipo, sub: t.sub, medio: t.medio, nota: t.nota, tienda: t.tienda, innecesario: false };
       const pedido = { id: t.revisarId, mov, proyectadoId: t.coincideId || '', idPedido: t.idPedido };
       if (compra) Object.assign(pedido, { items: t.productos.map(p => ({ concepto: p.nombre, monto: -Math.round(p.cant * p.unit), tipo: t.tipo, sub: t.sub, nota: p.cant > 1 ? p.cant + ' × ' + miles(p.unit) : '', tienda: t.tienda })),
-        medio: t.medio, fecha: t.fecha, grupo: t.productos.length >= 6 ? 'Compra en ' + (t.tienda || 'tienda') + ' · ' + Number(t.fecha.slice(8)) + '-' + MESES[Number(t.fecha.slice(5, 7)) - 1].slice(0, 3) : '' });
+        medio: t.medio, fecha: t.fecha, grupo: grupoTarjeta(t) });
       r = await api('revisar', pedido);
       t.idHoja = t.tipo === 'Traslado' && r.ids ? r.ids.join(' y ') : r.ids ? r.ids[0] + (r.ids.length > 1 ? '…' : '') : r.id;
       ch.revisarHecho = true;
@@ -2272,10 +2275,8 @@ async function registrarTarjeta(t) {
       r = await api('traslado', { monto: Math.abs(t.monto), fecha: t.fecha, sub: t.sub, concepto: t.concepto, nota: t.nota, idPedido: t.idPedido });
       t.idHoja = r.ids.join(' y ');
     } else if (compra) {
-      const [, mm, dd] = t.fecha.split('-').map(Number);
-      const grupo = t.productos.length >= 6;
       const items = t.productos.map(p => ({ concepto: p.nombre, monto: -Math.round(p.cant * p.unit), tipo: t.tipo, sub: t.sub, nota: p.cant > 1 ? p.cant + ' × ' + miles(p.unit) : '', tienda: t.tienda }));
-      r = await api('registrarLista', { items, medio: t.medio || '', fecha: t.fecha, grupo: grupo ? 'Compra en ' + (t.tienda || 'tienda') + ' · ' + dd + '-' + MESES[mm - 1].slice(0, 3) : '', reemplazar: [], programar: futura, idPedido: t.idPedido });
+      r = await api('registrarLista', { items, medio: t.medio || '', fecha: t.fecha, grupo: grupoTarjeta(t), reemplazar: [], programar: futura, idPedido: t.idPedido });
       t.idHoja = r.ids[0] + (r.ids.length > 1 ? '…' : '');
     } else {
       const mov = { concepto: t.concepto, monto: t.monto, fecha: t.fecha, tipo: t.tipo, sub: t.sub, medio: t.medio, nota: t.nota, tienda: t.tienda, innecesario: false, confirmarId: t.coincideId || '' };
@@ -2303,6 +2304,12 @@ async function registrarTarjeta(t) {
   if (!quedan) { if (t.fecha < estado.periodo.desde || t.fecha > estado.periodo.hasta) estado.periodo = periodoRapido('mes'); if (futura) estado.prog = true; terminarChat(); }
   else pintarChat();
 }
+/** Grupo de una compra del chat (2 o más productos): su nombre (ej. "Wallet DropiPay") + la fecha. */
+function grupoTarjeta(t) {
+  if (!t.productos || t.productos.length < 2) return '';
+  const [, mm, dd] = t.fecha.split('-').map(Number);
+  return nombreLista({ nombre: t.concepto, tienda: t.tienda }) + ' · ' + dd + '-' + MESES[mm - 1].slice(0, 3);
+}
 /** Editar: la pantalla Revisar (o Revisar lista) de siempre; al registrar allí, la tarjeta queda hecha y se vuelve al chat. */
 function editarTarjeta(t) {
   if (estado.chat && estado.chat.esperando) return; // Claude está respondiendo: la tarjeta va a cambiar
@@ -2319,7 +2326,7 @@ function editarTarjeta(t) {
   estado.chatTarjeta = t;
   $('chat').classList.add('oculto'); document.body.style.overflow = '';
   if (t.productos && t.productos.length >= 2) {
-    abrirLista({ texto: '', lista: { tienda: t.tienda, fecha: t.fecha, medio: t.medio, items: t.productos.map(p => ({ concepto: p.nombre, cantidad: p.cant, unitario: p.unit, tipo: t.tipo, sub: t.sub, tienda: t.tienda })) } });
+    abrirLista({ texto: '', lista: { nombre: t.concepto, tienda: t.tienda, fecha: t.fecha, medio: t.medio, items: t.productos.map(p => ({ concepto: p.nombre, cantidad: p.cant, unitario: p.unit, tipo: t.tipo, sub: t.sub, tienda: t.tienda })) } });
     return;
   }
   const p = { concepto: t.concepto, monto: t.monto, regalo: !!t.regalo, fecha: t.fecha, tipo: t.tipo, sub: t.sub, medio: t.medio, tienda: t.tienda, clase: t.monto > 0 ? 'ingreso' : 'gasto', avisos: [], futura: t.fecha > hoyTxt() };
@@ -2567,12 +2574,22 @@ async function registrar() {
       else rev.noEsMismo = true;
     }
   }
+  // Pago del correo "Por revisar" que Juan dice qué es (mismo nombre que un programado/pendiente, aunque el valor cambie):
+  // Sí → se confirma ese programado con lo cobrado y se quita la fila del correo (no queda doble).
+  if (rev.editar && rev.editar.estado === 'Por revisar' && !rev.noEsMismo && !rev.revisarCon) {
+    const f = mismoPago(mov, rev.editar.id, true);
+    if (f) {
+      const resp = await preguntarMismo(f, mov);
+      if (resp === 'cancelar') return;
+      if (resp === 'si') rev.revisarCon = f.id; else rev.noEsMismo = true;
+    }
+  }
   if (!estado.chatTarjeta) return registrarSinEsperar(rev, mov, monto, rev.editar && !reprog);
   $('rRegistrar').disabled = true;
   try {
     const editar = rev.editar && !reprog;
     if (!await esperarDeshacer('Guardando ' + mov.concepto + ' ' + pesos(monto))) { toast('Deshecho: no se guardó nada.'); return; }
-    const r = editar ? await api('editar', { id: rev.editar.id, mov, idPedido: rev.idPedido }) : await api('registrar', { mov, idPedido: rev.idPedido });
+    const r = await guardarRev(rev, mov, editar);
     if (await trasGuardarDesdeChat(r.id, mov.concepto + ' ' + pesos(monto))) return;
     estado.rev = null; borrarBorrador();
     if (!rev.editar) $('frase').value = '';
@@ -2583,6 +2600,11 @@ async function registrar() {
     await volverAlInicioYCargar();
   } catch (e) { $('regError').textContent = e.message; }
   finally { $('rRegistrar').disabled = false; }
+}
+/** Guarda lo de Revisar: editar, registrar, o (pago del correo que era un programado) confirmar ese programado y quitar la del correo. */
+function guardarRev(rev, mov, editar) {
+  if (editar && rev.revisarCon) return api('revisar', { id: rev.editar.id, mov, proyectadoId: rev.revisarCon, idPedido: rev.idPedido });
+  return editar ? api('editar', { id: rev.editar.id, mov, idPedido: rev.idPedido }) : api('registrar', { mov, idPedido: rev.idPedido });
 }
 /** Traslado elegido en la lista de categorías: las mismas 2 filas que hace el chat ("retiré 50 mil de Nequi"). */
 async function registrarTraslado() {
@@ -2647,7 +2669,7 @@ async function registrarSinEsperar(rev, mov, monto, editar) {
     return;
   }
   try {
-    const r = editar ? await api('editar', { id: rev.editar.id, mov, idPedido: rev.idPedido }) : await api('registrar', { mov, idPedido: rev.idPedido });
+    const r = await guardarRev(rev, mov, editar);
     guardarLocal(LLAVE_PENDIENTE, null);
     toast(editar ? (r.accion === 'sin cambios' ? 'No había nada que cambiar.' : 'Guardado: ' + que) : (r.accion === 'confirmado' ? 'Confirmado ' : 'Guardado ') + r.id + ': ' + que);
     await irse;
@@ -2700,7 +2722,9 @@ function borradorDeRevision(rev) {
  * se pregunta antes de guardar (Juan, 29-nov-2026: Spotify 5.200 el 1-dic vs 5.500 el 30-nov).
  * Sí → se usa esa fila con el valor y la fecha de ahora (no se duplica). No → se guarda aparte y la de la hoja sigue igual. */
 const DIAS_MISMO = 15, PARECIDO_MISMO = 0.2;
-function mismoPago(mov, excluir) {
+/** cualquierValor: pago del correo (la plata ya salió de Nequi) que Juan dice qué es, ej. "es la cuota de la moto" aunque
+ *  el banco cobró más (Juan, 30-nov-2026): basta el mismo nombre y la fecha cercana. */
+function mismoPago(mov, excluir, cualquierValor) {
   const lista = (estado.datos && estado.datos.proyectados) || [];
   const nombre = sinTildes(mov.concepto).trim(), valor = Math.abs(Number(mov.monto) || 0);
   if (!nombre || !valor || !mov.fecha) return null;
@@ -2708,14 +2732,14 @@ function mismoPago(mov, excluir) {
   const dias = f => Math.abs(Date.parse(f.fecha) - Date.parse(mov.fecha)) / 864e5;
   const dif = f => Math.abs(Math.abs(Number(f.monto) || 0) - valor);
   return lista.filter(f => f.id !== excluir && f.fecha >= desde && f.fecha <= hasta && sinTildes(f.concepto).trim() === nombre &&
-      Math.abs(Number(f.monto) || 0) > 0 && dif(f) <= PARECIDO_MISMO * Math.max(valor, Math.abs(Number(f.monto))))
+      (cualquierValor || (Math.abs(Number(f.monto) || 0) > 0 && dif(f) <= PARECIDO_MISMO * Math.max(valor, Math.abs(Number(f.monto))))))
     .sort((a, b) => dias(a) - dias(b) || dif(a) - dif(b))[0] || null; // el más cercano en fecha, luego en valor
 }
 /** Abre la pregunta y espera: 'si' · 'no' · 'cancelar'. */
 function preguntarMismo(f, mov) {
   const fila = (a, b) => el('div', { class: 'f' }, el('span', { text: a }), el('span', { text: b }));
   const igual = Math.abs(Number(f.monto) || 0) === Math.abs(Number(mov.monto) || 0);
-  $('mismoTxt').textContent = 'En tu hoja hay uno que se llama igual y ' + (igual ? 'vale lo mismo' : 'vale parecido') +
+  $('mismoTxt').textContent = 'En tu hoja hay uno que se llama igual y ' + (igual ? 'vale lo mismo' : 'tiene otro valor') +
     '. Si es ese, esa fila queda con ' + (igual ? '' : 'el valor (' + pesos(mov.monto) + ') y ') + 'la fecha de ahora (' + fechaCorta(mov.fecha) +
     ') y no se duplica. Si es otro, se guarda aparte y el de la hoja sigue igual.';
   $('mismoHojaFila').replaceChildren(el('b', { style: 'font-size:13px;color:var(--suave)', text: 'En tu hoja · ' + f.id + ' (' + f.estado + ')' }),
@@ -2966,7 +2990,7 @@ function textoBorrador(b) {
     if (b.editar) txt = 'Editando ' + b.editar.id + ' · ' + txt;
   } else {
     const l = b.l;
-    txt = (l.items.length >= 6 ? nombreLista(l) : 'Lista') + ' · ' + l.items.length + ' productos · ' + (l.medio ? 'listo para registrar' : 'falta el método');
+    txt = (listaJunta(l) ? nombreLista(l) : 'Lista') + ' · ' + l.items.length + ' productos · ' + (l.medio ? 'listo para registrar' : 'falta el método');
   }
   return txt;
 }
@@ -3017,21 +3041,31 @@ function abrirLista(o) {
     const [ct, cs] = masComun ? masComun.split('|') : ['Hogar', 'Gasto fijo'];
     l = { idPedido: uuid(), texto: o.texto, tienda: x.tienda, fecha: x.fecha, medio: x.medio, reemplazar: [], compraTipo: ct, compraSub: cs,
       items: x.items.map(it => ({ concepto: it.concepto, cant: it.cantidad || 1, unit: it.unitario != null ? it.unitario : Math.abs(it.monto), tipo: it.tipo, sub: it.sub, tienda: it.tienda || '', nota: '' })),
-      nombre: 'Compra en ' + (x.tienda || 'tienda') };
+      nombre: x.nombre || 'Compra en ' + (x.tienda || 'tienda') };
   }
+  if (l.juntar == null) l.juntar = true; // 2 o más productos: una sola compra con nombre (se puede desmarcar)
+  if (l.hora == null) l.hora = '';
   estado.lista = l;
   pintarLista();
   abrir('lista');
   if (o.aviso) pintarAlcance(o.aviso, 'lAlcanza'); else recalcularLista();
 }
 function totalLista(l) { return -l.items.reduce((s, it) => s + Math.round(it.cant * it.unit), 0); }
-/** Nombre de la tarjeta de la compra (6+ productos): lo escribe Juan; si lo deja vacío, "Compra en <tienda>". */
+/** Nombre de la tarjeta de la compra (2+ productos juntos): lo escribe Juan; si lo deja vacío, "Compra en <tienda>". */
 function nombreLista(l) { return String(l.nombre || '').replace(/·/g, '-').trim().slice(0, 30) || 'Compra en ' + (l.tienda || 'tienda'); }
+/** ¿La lista se junta en una sola compra? Desde 2 productos, salvo que Juan desmarque "Juntar". */
+function listaJunta(l) { return l.items.length >= 2 && l.juntar !== false; }
+/** Fecha futura, u hoy con hora más tarde que ahora = programar (igual que el reporte normal). */
+function listaProgramar(l) { return l.fecha > hoyTxt() || (l.fecha === hoyTxt() && !!l.hora && l.hora > ahoraHHMM()); }
 function pintarLista() {
-  const l = estado.lista, n = l.items.length, grupo = n >= 6, editando = l.reemplazar.length > 0;
-  // La fecha decide, como en el reporte normal: futura = programar; hoy o antes = registrar
+  const l = estado.lista, n = l.items.length, grupo = listaJunta(l), editando = l.reemplazar.length > 0;
+  // La fecha decide, como en el reporte normal: futura (u hoy con hora) = programar; hoy o antes = registrar
   // (y si era una compra programada, eso es confirmarla).
-  const prog = l.fecha > hoyTxt(), confirma = !prog && !!l.eraProg;
+  const prog = listaProgramar(l), confirma = !prog && !!l.eraProg;
+  $('lHoraCaja').classList.toggle('oculto', l.fecha < hoyTxt());
+  $('lHora').value = l.hora || '';
+  $('lJuntarCaja').classList.toggle('oculto', n < 2);
+  $('lJuntar').checked = grupo;
   const boton = prog ? (l.eraProg ? 'Guardar' : 'Programar') : confirma ? 'Confirmar' : editando ? 'Guardar' : 'Registrar';
   $('lTitulo').textContent = prog ? (l.eraProg ? 'Reprogramar compra' : 'Programar lista') : confirma ? 'Confirmar compra' : editando ? 'Editar compra' : 'Revisar lista';
   $('lRegistrar').textContent = boton;
@@ -3040,7 +3074,7 @@ function pintarLista() {
   // Método (Nequi | Efectivo), igual que en Editar reporte
   $('lMedioRot').textContent = prog ? 'Método probable (opcional)' : 'Método';
   $('lMedio').querySelectorAll('button').forEach(b => { const s = b.dataset.m === l.medio; b.classList.toggle('sel', s); b.setAttribute('aria-pressed', s); });
-  // Compra agrupada (6 o más)
+  // Compra agrupada (2 o más, con "Juntar" marcado)
   const cab = $('lCompra'); cab.textContent = ''; cab.classList.toggle('oculto', !grupo);
   if (grupo) {
     const k = catDe({ tipo: l.compraTipo, sub: l.compraSub, monto: -1 });
@@ -3113,18 +3147,20 @@ async function registrarLista() {
   if (l.items.some(it => it.editando)) { $('lError').textContent = 'Termina de editar el producto (botón Listo).'; return; }
   if (l.items.length < 2) { $('lError').textContent = 'Con un solo producto usa el reporte normal.'; return; }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(l.fecha || '')) { $('lError').textContent = 'Elige la fecha.'; return; }
-  const programar = l.fecha > hoyTxt();
+  const programar = listaProgramar(l);
+  if (l.fecha === hoyTxt() && l.hora && !programar) { $('lError').textContent = 'Esa hora ya pasó: pon una más tarde que ahora, o borra la hora para registrarla.'; return; }
   if (!l.medio && !programar) { $('lError').textContent = 'Falta el método: ¿Efectivo o Nequi?'; return; }
   if (!programar) { // al editar una compra ya confirmada, su valor viejo se devuelve antes de comparar
     const viejo = l.antes && !l.eraProg ? l.antes : null;
     const f = faltaSaldoForm({ monto: totalLista(l), medio: l.medio, fecha: l.fecha }, viejo);
     if (f) { $('lError').textContent = f; return; }
   }
-  const grupo = l.items.length >= 6;
+  const grupo = listaJunta(l);
   const [, mm, dd] = l.fecha.split('-').map(Number);
   const items = l.items.map(it => ({
     concepto: it.concepto, monto: -Math.round(it.cant * it.unit), tipo: grupo ? l.compraTipo : it.tipo, sub: grupo ? l.compraSub : it.sub,
     nota: (it.cant > 1 ? it.cant + ' × ' + miles(it.unit) : '') + (it.nota ? (it.cant > 1 ? ' · ' : '') + it.nota : ''), tienda: it.tienda || l.tienda,
+    hora: programar ? (l.hora || '') : '',
   }));
   const pedidoL = { items, medio: l.medio || '', fecha: l.fecha, grupo: grupo ? nombreLista(l) + ' · ' + dd + '-' + MESES[mm - 1].slice(0, 3) : '',
     reemplazar: l.reemplazar, programar, idPedido: l.idPedido };
@@ -3971,6 +4007,8 @@ $('rFecha').addEventListener('change', () => {
 });
 $('dPagado').addEventListener('click', () => { if (estado.actual) pagarProgramado(estado.actual); });
 $('lFecha').addEventListener('change', () => { const l = estado.lista; if (!l || !$('lFecha').value) return; l.fecha = $('lFecha').value; pintarLista(); recalcularLista(); });
+$('lHora').addEventListener('change', () => { const l = estado.lista; if (!l) return; l.hora = $('lHora').value || ''; pintarLista(); });
+$('lJuntar').addEventListener('change', () => { const l = estado.lista; if (!l) return; l.juntar = $('lJuntar').checked; pintarLista(); });
 $('progHoja').addEventListener('click', () => programar('hoja'));
 $('progNuevo').addEventListener('click', () => programar('nuevo'));
 $('progOtro').addEventListener('click', () => { $('modalProg').classList.add('oculto'); if (estado.rev) { estado.rev.usarC = false; actualizarRevision(); } programar('otro'); });
